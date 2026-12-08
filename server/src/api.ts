@@ -3597,6 +3597,25 @@ api.post("/admin/turns", async (c) => {
   }));
 });
 
+/** The keeper gives someone more bank trips for today. A trip spent counts up from zero, so a gift counts it back down. */
+api.post("/admin/bank_trips", async (c) => {
+  const body = z.object({ add: z.number().int().min(1).max(100), name: z.string().trim().min(1).max(40).optional() }).parse(await c.req.json());
+  return c.json(await withPlayer(c.req.header("authorization"), async (ctx) => {
+    requireAdmin(ctx);
+    const who = body.name
+      ? (await ctx.c.query<{ id: string; name: string }>("select id, name from players where lower(name) = lower($1)", [body.name])).rows[0]
+      : { id: ctx.p.id, name: ctx.p.name };
+    if (!who) { ctx.events.push({ kind: "admin_error", error: "no_such_player", name: body.name }); return; }
+    const r = await ctx.c.query<{ bank_tx: number }>(
+      "update turns set bank_tx = bank_tx - $3 where player_id = $1 and day = $2 returning bank_tx", [who.id, ctx.day, body.add]);
+    if (!r.rowCount) { ctx.events.push({ kind: "admin_error", error: "not_played_today", name: who.name, note: "they get a fresh day's bank trips the first time they play today" }); return; }
+    if (who.id === ctx.p.id) ctx.t.bank_tx = r.rows[0].bank_tx;
+    const left = Math.max(0, GAME.bankTxPerDay - r.rows[0].bank_tx);
+    await audit(ctx, "bank_trips", who.name, { add: body.add, left });
+    ctx.events.push({ kind: "admin_done", action: "bank_trips", name: who.name, added: body.add, bank_trips_left: left });
+  }));
+});
+
 /** The keeper hides a chat line (or shows it again). */
 api.post("/admin/hide_chat", async (c) => {
   const body = z.object({ id: z.number().int(), hidden: z.boolean().optional() }).parse(await c.req.json());
