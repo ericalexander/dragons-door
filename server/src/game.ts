@@ -100,6 +100,8 @@ export interface Turns {
   mana: number;
   /** Times they've searched the ground for herbs today. */
   forages?: number;
+  /** Finds in a cave the keeper granted today, on top of the usual share. */
+  extra_finds?: number;
 }
 
 export interface Monster {

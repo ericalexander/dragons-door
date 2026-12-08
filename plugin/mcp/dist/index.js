@@ -721,9 +721,9 @@ if (process.env.DRAGONS_DOOR_DEV === "1") {
   );
   server.tool(
     "admin",
-    "Moderation for the realm's maintainer (only present with DRAGONS_DOOR_DEV=1). Needs an admin character active. players: search by name (q). posts: recent tavern posts with ids (days, author). rename: name to a new name. ban / unban: a player (ban hides their tavern posts too). hide_post / unhide_post: by id. hide_chat / unhide_chat: a chat line, by id. turns: add turns for today (add, default 10; name, default the active character). bank_trips: add bank trips for today, the same way (add, default 5). chronicle: rewrite one day's entry (day YYYY-MM-DD).",
+    "Moderation for the realm's maintainer (only present with DRAGONS_DOOR_DEV=1). Needs an admin character active. players: search by name (q). posts: recent tavern posts with ids (days, author). rename: name to a new name. ban / unban: a player (ban hides their tavern posts too). hide_post / unhide_post: by id. hide_chat / unhide_chat: a chat line, by id. turns: add turns for today (add, default 10; name, default the active character). bank_trips: add bank trips for today, the same way (add, default 5). swings: add swings of the pick for today, and as many more finds in a cave (add, default 6). forages: add searches for herbs for today (add, default 4). chronicle: rewrite one day's entry (day YYYY-MM-DD).",
     {
-      op: z.enum(["players", "posts", "rename", "ban", "unban", "hide_post", "unhide_post", "hide_chat", "unhide_chat", "turns", "bank_trips", "chronicle"]),
+      op: z.enum(["players", "posts", "rename", "ban", "unban", "hide_post", "unhide_post", "hide_chat", "unhide_chat", "turns", "bank_trips", "swings", "forages", "chronicle"]),
       name: z.string().max(40).optional(),
       to: z.string().max(20).optional(),
       q: z.string().max(40).optional(),
@@ -754,6 +754,10 @@ if (process.env.DRAGONS_DOOR_DEV === "1") {
           return text(await call("POST", "/v1/admin/turns", { add: a.add ?? 10, ...a.name ? { name: a.name } : {} }));
         case "bank_trips":
           return text(await call("POST", "/v1/admin/bank_trips", { add: a.add ?? 5, ...a.name ? { name: a.name } : {} }));
+        case "swings":
+          return text(await call("POST", "/v1/admin/swings", { add: a.add ?? 6, ...a.name ? { name: a.name } : {} }));
+        case "forages":
+          return text(await call("POST", "/v1/admin/forages", { add: a.add ?? 4, ...a.name ? { name: a.name } : {} }));
         case "hide_chat":
           return text(await call("POST", "/v1/admin/hide_chat", { id: a.id }));
         case "unhide_chat":

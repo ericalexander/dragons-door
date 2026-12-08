@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { pool, tx, type Client } from "./db.js";
@@ -2210,7 +2210,8 @@ async function caveFindsLeft(ctx: Ctx, x: number, y: number) {
     "select coalesce(sum(n), 0)::text as total, coalesce(sum(n) filter (where player_id = $4), 0)::text as mine from mining where day = $1 and x = $2 and y = $3",
     [ctx.day, x, y, ctx.p.id]);
   const cap = ctx.p.role === "player" ? FINDS_PER_PERSON.player : FINDS_PER_PERSON.townsfolk;
-  return { cave: Math.max(0, CAVE_FINDS_PER_DAY - Number(r.rows[0].total)), yours: Math.max(0, cap - Number(r.rows[0].mine)), cap };
+  const mine = cap + (ctx.t.extra_finds ?? 0);
+  return { cave: Math.max(0, CAVE_FINDS_PER_DAY - Number(r.rows[0].total)), yours: Math.max(0, mine - Number(r.rows[0].mine)), cap: mine };
 }
 
 /** One swing of the pick. Costs a forest fight. Ore goes in the bag, gems in the pouch; sometimes something lives in the dark. */
@@ -3597,8 +3598,17 @@ api.post("/admin/turns", async (c) => {
   }));
 });
 
-/** The keeper gives someone more bank trips for today. A trip spent counts up from zero, so a gift counts it back down. */
-api.post("/admin/bank_trips", async (c) => {
+/**
+ * The keeper gives someone more of a daily allowance for today: bank trips, swings of the pick, or forages.
+ * Each counts up from zero as it's spent, so a gift counts it back down. Swings also widen their share of a
+ * cave's finds by as much, or the extra swings would hit the share limit and find nothing.
+ */
+const EXTRA = {
+  bank_trips: { col: "bank_tx", left: (t: Turns) => Math.max(0, GAME.bankTxPerDay - t.bank_tx) },
+  swings: { col: "swings", left: (t: Turns) => Math.max(0, SWINGS_PER_DAY - (t.swings ?? 0)) },
+  forages: { col: "forages", left: (t: Turns) => Math.max(0, FORAGES_PER_DAY - (t.forages ?? 0)) },
+} as const;
+async function giveExtra(c: Context, what: keyof typeof EXTRA) {
   const body = z.object({ add: z.number().int().min(1).max(100), name: z.string().trim().min(1).max(40).optional() }).parse(await c.req.json());
   return c.json(await withPlayer(c.req.header("authorization"), async (ctx) => {
     requireAdmin(ctx);
@@ -3606,15 +3616,19 @@ api.post("/admin/bank_trips", async (c) => {
       ? (await ctx.c.query<{ id: string; name: string }>("select id, name from players where lower(name) = lower($1)", [body.name])).rows[0]
       : { id: ctx.p.id, name: ctx.p.name };
     if (!who) { ctx.events.push({ kind: "admin_error", error: "no_such_player", name: body.name }); return; }
-    const r = await ctx.c.query<{ bank_tx: number }>(
-      "update turns set bank_tx = bank_tx - $3 where player_id = $1 and day = $2 returning bank_tx", [who.id, ctx.day, body.add]);
-    if (!r.rowCount) { ctx.events.push({ kind: "admin_error", error: "not_played_today", name: who.name, note: "they get a fresh day's bank trips the first time they play today" }); return; }
-    if (who.id === ctx.p.id) ctx.t.bank_tx = r.rows[0].bank_tx;
-    const left = Math.max(0, GAME.bankTxPerDay - r.rows[0].bank_tx);
-    await audit(ctx, "bank_trips", who.name, { add: body.add, left });
-    ctx.events.push({ kind: "admin_done", action: "bank_trips", name: who.name, added: body.add, bank_trips_left: left });
+    const col = EXTRA[what].col;
+    const r = await ctx.c.query<Turns>(
+      `update turns set ${col} = ${col} - $3${what === "swings" ? ", extra_finds = extra_finds + $3" : ""} where player_id = $1 and day = $2 returning *`, [who.id, ctx.day, body.add]);
+    if (!r.rowCount) { ctx.events.push({ kind: "admin_error", error: "not_played_today", name: who.name, note: "they get a fresh day's allowance the first time they play today" }); return; }
+    if (who.id === ctx.p.id) Object.assign(ctx.t, { [col]: (r.rows[0] as unknown as Record<string, number>)[col], extra_finds: r.rows[0].extra_finds });
+    const left = EXTRA[what].left(r.rows[0]);
+    await audit(ctx, what, who.name, { add: body.add, left });
+    ctx.events.push({ kind: "admin_done", action: what, name: who.name, added: body.add, [`${what}_left`]: left });
   }));
-});
+}
+api.post("/admin/bank_trips", (c) => giveExtra(c, "bank_trips"));
+api.post("/admin/swings", (c) => giveExtra(c, "swings"));
+api.post("/admin/forages", (c) => giveExtra(c, "forages"));
 
 /** The keeper hides a chat line (or shows it again). */
 api.post("/admin/hide_chat", async (c) => {
