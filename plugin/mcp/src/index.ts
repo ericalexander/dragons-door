@@ -213,6 +213,10 @@ server.tool("library", "Visit a caster's teacher: Mother Quill's library (place:
   { place: z.enum(["library", "chapel", "tavern"]).optional() },
   async ({ place }) => text(await call("GET", `/v1/library${place ? `?place=${place}` : ""}`)));
 
+server.tool("hone", "At a caster's own teacher, take the spell (or a bard's instrument) they use up one step: Common, Uncommon, Rare, Epic, Mythic, for the same gold and power as the forge gives a blade, with gems in place of ore. Without confirm it only quotes (hone_quote); call again with confirm: true only after the player says yes.",
+  { confirm: z.boolean().optional() },
+  async ({ confirm }) => text(await call("POST", "/v1/library/hone", confirm ? { confirm: true } : {})));
+
 server.tool("learn_spell", "Learn a spell by id at the caster's teacher (Mother Quill's library for mages, Prior Hale's chapel for priests), or for a bard buy an instrument from Dunstan in the tavern. It replaces what they use now. Without confirm it only quotes the price two ways: trading the old one in, or keeping it (keep_old: true, full price) in the bag as a scroll or the instrument, to sell, auction or give away. It changes nothing until called again with confirm: true after the player says yes to that quote.",
   { id: z.number().int(), keep_old: z.boolean().optional(), confirm: z.boolean().optional() },
   async ({ id, keep_old, confirm }) => text(await call("POST", "/v1/library", { id, ...(keep_old ? { keep_old: true } : {}), ...(confirm ? { confirm: true } : {}) })));

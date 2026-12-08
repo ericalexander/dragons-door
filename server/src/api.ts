@@ -11,7 +11,7 @@ import {
 import * as Bag from "./bag.js";
 import { TOWNS as TOWN_INFO, homeOf } from "./towns.js";
 import { VOTE_MIN_LEVEL, openPolls, tally, type Poll } from "./polls.js";
-import { boosted, forgeCost, MAX_RARITY, rarity, RARITY, withRarity } from "./rarity.js";
+import { boosted, forgeCost, honeCost, HONE_VERB, MAX_RARITY, rarity, RARITY, withRarity } from "./rarity.js";
 import { AUCTION, TOWNS, bidCeiling, marketFor, type Market, houseCut, listingFee, nextBid, priceProblem, worth, type ListSlot, type Town } from "./auctions.js";
 import { current, fromHeaders, older, runWith } from "./request.js";
 import { weatherAt } from "./weather.js";
@@ -450,6 +450,7 @@ api.get("/library", async (c) => c.json(await withPlayer(c.req.header("authoriza
     spells: GAME.weapons.map((w) => ({ id: w.id, name: weaponName(cls, w.id), special: specialName(cls, w.id), power: w.str, cost: w.cost, needs_level: Math.max(1, w.id),
       ...(mine ? { known: w.id === ctx.p.weapon_id, learnable: w.id > ctx.p.weapon_id && ctx.p.level >= Math.max(1, w.id) } : {}) })),
     ...(mine ? { charm_discount_pct: Math.round(discount * 100) } : {}),
+    ...(mine && honeQuote(ctx) ? { hone: honeQuote(ctx) } : {}),
     ...(friend.cut ? { friend_discount_pct: Math.round(friend.cut * 100), teacher_feels: (friend as { feels?: string }).feels } : {}),
   });
 })));
@@ -479,7 +480,7 @@ api.post("/library", async (c) => {
     const canKeep = oldCarried > 0 && Bag.item("weapon", oldCarried).weight <= room;
     if (!confirmed) {
       ctx.events.push({ kind: "learn_quote", teacher: casts(ctx.p.class) ? vendorIn(ctx.p.class, vendorTown).name : null, item: weaponName(ctx.p.class, w.id), special: specialName(ctx.p.class, w.id), power: w.str,
-        replaces: weaponName(ctx.p.class, ctx.p.weapon_id), trade_in: tradeIn, cost: costTrading, gold: ctx.p.gold, bank: ctx.p.bank, ...(ctx.p.gold < costTrading ? { short_by: costTrading - ctx.p.gold } : {}),
+        replaces: withRarity(weaponName(ctx.p.class, ctx.p.weapon_id), ctx.p.weapon_rarity), ...((ctx.p.weapon_rarity ?? 0) > 0 ? { honing_note: `the new one starts plain; a trade-in doesn't pay for the old one's ${rarity(ctx.p.weapon_rarity).name} honing, but keeping it does keep it` } : {}), trade_in: tradeIn, cost: costTrading, gold: ctx.p.gold, bank: ctx.p.bank, ...(ctx.p.gold < costTrading ? { short_by: costTrading - ctx.p.gold } : {}),
         ...(oldCarried ? { keep: canKeep ? { as: Bag.item("weapon", oldCarried).name, cost: costKeeping, sells_for: Bag.sellPrice("weapon", oldCarried), ...(ctx.p.gold < costKeeping ? { short_by: costKeeping - ctx.p.gold } : {}) } : { possible: false, why: "no room in the bag" } } : {}),
         ...(discount ? { charm_discount_pct: Math.round(discount * 100) } : {}) });
       ctx.hint = oldCarried ? "Show the price both ways: trade the old one in (cheaper), or keep it in the bag to sell, auction or give away (full price). Ask which, then call again with confirm: true, and keep_old: true if they keep it." : undefined;
@@ -488,10 +489,58 @@ api.post("/library", async (c) => {
     const keep = body.keep_old === true && canKeep;
     const cost = keep ? costKeeping : costTrading;
     if (ctx.p.gold < cost) { ctx.events.push({ kind: "too_poor", cost, gold: ctx.p.gold, trade_in: keep ? 0 : tradeIn }); return; }
-    await savePlayer(ctx, { gold: ctx.p.gold - cost, weapon_id: w.id });
-    if (keep) await ctx.c.query("insert into inventory (player_id, slot, item_id) values ($1,'weapon',$2)", [ctx.p.id, oldCarried]);
+    const oldRarity = ctx.p.weapon_rarity ?? 0;
+    await savePlayer(ctx, { gold: ctx.p.gold - cost, weapon_id: w.id, weapon_rarity: 0 });
+    if (keep) await ctx.c.query("insert into inventory (player_id, slot, item_id, rarity) values ($1,'weapon',$2,$3)", [ctx.p.id, oldCarried, oldRarity]);
     ctx.events.push({ kind: "learned", spell: weaponName(ctx.p.class, w.id), special: specialName(ctx.p.class, w.id), power: w.str, cost, ...(keep ? { kept: Bag.item("weapon", oldCarried).name } : { trade_in: tradeIn }), ...(discount ? { charm_discount_pct: Math.round(discount * 100) } : {}) });
     await logEvent(ctx, "spend", { on: "spell", item: weaponName(ctx.p.class, w.id), tier: w.id, gold: cost });
+  }));
+});
+
+/** Where a caster stands with their teacher's honing: what they use now, and what the next step would cost. */
+function honeQuote(ctx: Ctx) {
+  if (!casts(ctx.p.class) || ctx.p.weapon_id <= 0) return null;
+  const r = ctx.p.weapon_rarity ?? 0;
+  const base = weapon(ctx.p.weapon_id);
+  const name = weaponName(ctx.p.class, ctx.p.weapon_id);
+  const now = { item: withRarity(name, r), rarity: rarity(r).name, power: boosted(base.str, r) };
+  const cost = honeCost(base.cost, r);
+  if (!cost) return { ...now, at_the_top: "Mythic is as far as any teacher can take it" };
+  const missing: string[] = [];
+  if (ctx.p.gold + ctx.p.bank < cost.gold) missing.push(`${cost.gold - ctx.p.gold - ctx.p.bank} more gold`);
+  if (ctx.p.gems < cost.gems) missing.push(`${cost.gems - ctx.p.gems} more gems`);
+  return { ...now, verb: HONE_VERB[ctx.p.class], next: { rarity: RARITY[r + 1].name, power: boosted(base.str, r + 1), item: withRarity(name, r + 1) },
+    cost, can_hone: missing.length === 0, ...(missing.length ? { missing } : {}) };
+}
+
+/**
+ * A caster's teacher takes their spell or instrument up a step: what the forge does for a blade, for the same gold
+ * and the same power, with gems in place of ore. Mother Quill deepens a spell, Prior Hale consecrates one, and Dunstan
+ * or Mags Pell rework a bard's instrument. Without confirm it only quotes.
+ */
+api.post("/library/hone", async (c) => {
+  const body = z.object({ confirm: z.boolean().optional() }).parse(await c.req.json().catch(() => ({})));
+  return c.json(await withPlayer(c.req.header("authorization"), async (ctx) => {
+    requireAlive(ctx);
+    const town = requireTown(ctx, `the ${spellVendor(ctx.p.class)?.place ?? "library"}`, vendorTowns(ctx.p.class));
+    await requireNoEncounter(ctx);
+    if (!casts(ctx.p.class)) { ctx.events.push({ kind: "not_for_you", reason: "only a caster's spell or instrument is honed here; blades go to the forge in Ironhold" }); return; }
+    const q = honeQuote(ctx);
+    if (!q) { ctx.events.push({ kind: "hone_refused", reason: "there's nothing to work on yet: learn a spell or buy an instrument first" }); return; }
+    if (!("next" in q) || !q.next) { ctx.events.push({ kind: "hone_refused", reason: "it's already Mythic", ...q }); return; }
+    const teacher = vendorIn(ctx.p.class, town).name;
+    if (!q.can_hone) { ctx.events.push({ kind: "hone_refused", reason: "not enough to pay for it", teacher, ...q }); return; }
+    if (body.confirm !== true && !ctx.p.is_bot) {
+      ctx.events.push({ kind: "hone_quote", teacher, ...q });
+      ctx.hint = "A quote, nothing done yet: say what the teacher would do to it (the verb), the step and the power it gains, and the gold and gems, then ask them to confirm (y/n). Call again with confirm: true only on a yes.";
+      return;
+    }
+    if (!(await payFrom(ctx, q.cost.gold))) { ctx.events.push({ kind: "hone_refused", reason: "not enough gold" }); return; }
+    const to = (ctx.p.weapon_rarity ?? 0) + 1;
+    await savePlayer(ctx, { gems: ctx.p.gems - q.cost.gems, weapon_rarity: to });
+    ctx.events.push({ kind: "honed", teacher, verb: q.verb, from: q.item, item: q.next.item, rarity: q.next.rarity, power: q.next.power, paid: q.cost });
+    await logEvent(ctx, "forge", { slot: "spell", item_id: ctx.p.weapon_id, to, gold: q.cost.gold, gems: q.cost.gems });
+    if (to >= 3) await post(ctx, "honed", ctx.p.name, null, { item: q.next.item, teacher, verb: q.verb });
   }));
 });
 
@@ -533,7 +582,7 @@ api.post("/respec", async (c) => {
     const items = await Bag.contents(ctx.c, ctx.p.id);
     const gear = items.filter((x) => x.slot === "weapon" || x.slot === "armor");
     const buyback = gear.reduce((n, x) => n + Bag.sellPrice(x.slot, x.item_id, x.rarity), 0)
-      + (ctx.p.weapon_id && !casts(ctx.p.class) ? Bag.sellPrice("weapon", ctx.p.weapon_id, ctx.p.weapon_rarity ?? 0) : ctx.p.weapon_id ? Bag.sellPrice("weapon", ctx.p.weapon_id) : 0)
+      + (ctx.p.weapon_id && !casts(ctx.p.class) ? Bag.sellPrice("weapon", ctx.p.weapon_id, ctx.p.weapon_rarity ?? 0) : ctx.p.weapon_id ? Bag.sellPrice("weapon", ctx.p.weapon_id, ctx.p.weapon_rarity ?? 0) : 0)
       + (ctx.p.armor_id ? Bag.sellPrice("armor", ctx.p.armor_id, ctx.p.armor_rarity ?? 0) : 0);
     const have = ctx.p.gold + ctx.p.bank + buyback;
     const quote = {
@@ -936,6 +985,7 @@ export function newsLine(n: { kind: string; actor: string | null; target: string
     case "trouble": return String(n.detail.line);
     case "respec": return String(n.detail.line);
     case "quest_news": return String(n.detail.line);
+    case "honed": return `${n.actor} had ${n.detail.teacher} ${n.detail.verb} ${/^[AEIOU]/.test(String(n.detail.item)) ? "an" : "a"} ${n.detail.item}.`;
     case "forged": return `${n.actor} had Brannagh Steel forge ${/^[AEIOU]/.test(String(n.detail.item)) ? "an" : "a"} ${n.detail.item} in Ironhold.`;
     case "auction_sale": return `${n.actor} sold ${n.detail.item} at auction to ${n.target} for ${n.detail.price} gold.`;
     case "mined_out": return `${n.detail.place} was mined out today; ${n.actor} took the last of it.`;
@@ -1276,7 +1326,7 @@ async function win(ctx: Ctx, kind: string, m: Monster) {
     await logEvent(ctx, "level_up", { to: lvl, exp: ctx.p.exp });
     ctx.events.push({ kind: "level_up", level: lvl, max_hp: ctx.p.max_hp, str: ctx.p.str, attribute: attributeName(ctx.p.class), def: ctx.p.def });
   } else if (kind === "dragon") {
-    await savePlayer(ctx, { dragon_kills: ctx.p.dragon_kills + 1, level: 1, exp: 0, hp: 20, max_hp: 20, str: 10, def: 1, weapon_id: 0, armor_id: 0, gold: 0, charm: ctx.p.charm + 10 });
+    await savePlayer(ctx, { dragon_kills: ctx.p.dragon_kills + 1, level: 1, exp: 0, hp: 20, max_hp: 20, str: 10, def: 1, weapon_id: 0, armor_id: 0, weapon_rarity: 0, armor_rarity: 0, gold: 0, charm: ctx.p.charm + 10 });
     await ctx.c.query("insert into realm (key, value) values ('dragon_slain_day', $1::jsonb) on conflict (key) do update set value = excluded.value", [JSON.stringify(ctx.day)]);
     ctx.dragonAlive = false;
     // A fresh start keeps the bank, not the bag: nobody begins again at level 1 in endgame gear.

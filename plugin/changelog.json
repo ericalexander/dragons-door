@@ -1,5 +1,10 @@
 [
   {
+    "version": "0.36.0",
+    "lore": "Brannagh never would put a spell on her anvil, and the casters have stopped asking. Mother Quill will deepen a spell now, Prior Hale will consecrate one, and Dunstan and Mags Pell will rework an instrument, for the same gold the forge charges and a few gems besides. Bring both.",
+    "plain": "Mages, priests and bards: your teacher can now take your spell or instrument up from Common to Mythic, like the forge does for weapons. Look for (H)one at the library, chapel or instrument seller."
+  },
+  {
     "version": "0.35.0",
     "lore": "Two new faces about the realm: an oil-seller who pushes his cart up the south road from Ashford, and a ratcatcher in Ironhold with a ferret in his coat. Ironhold says its luck has been bad lately. Ironhold always says that.",
     "plain": "Two new townsfolk: Hollis Wray in Ashford and Garrick Sloe in Ironhold. Some days things go wrong in a town, and the healer or the shop can cost more for it."

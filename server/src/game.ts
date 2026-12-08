@@ -385,7 +385,7 @@ export function publicState(p: Player, t: Turns, inEncounter: boolean, dragonAli
     max_hp: p.max_hp,
     str: p.str,
     def: p.def,
-    weapon: casts(p.class) ? weaponName(p.class, p.weapon_id) : withRarity(weaponName(p.class, p.weapon_id), p.weapon_rarity),
+    weapon: withRarity(weaponName(p.class, p.weapon_id), p.weapon_rarity),
     armor: withRarity(armorName(p.class, p.armor_id), p.armor_rarity),
     gold: p.gold,
     bank: p.bank,

@@ -37,3 +37,15 @@ export function forgeCost(baseCost: number, from: number): { gold: number; ore: 
   const gold = Number(process.env.FORGE_GOLD ?? 1);
   return { gold: Math.max(25, Math.ceil(baseCost * s.gold * gold)), ore: s.ore, gems: s.gems };
 }
+
+/**
+ * A caster's spell or a bard's instrument can't go on an anvil, so their teacher takes it up the same steps instead:
+ * the same gold as the forge, gems in place of ore (casters have no call to mine). The same power at every step.
+ */
+const HONE_GEMS = [1, 2, 4, 8];
+export function honeCost(baseCost: number, from: number): { gold: number; gems: number } | null {
+  const f = forgeCost(baseCost, from);
+  return f ? { gold: f.gold, gems: HONE_GEMS[clamp(from)] } : null;
+}
+/** What each teacher calls it. */
+export const HONE_VERB: Record<string, string> = { mage: "deepen", priest: "consecrate", bard: "rework" };

@@ -1259,12 +1259,19 @@ async function kitOut(b: Bot, row: Row, mind: Mind, day: string) {
   const picks: Pick[] = [];
   if (caster) {
     const lib = await b.get("/library");
-    const ev = isErr(lib) ? undefined : lib.events.find((e) => e.kind === "library") as unknown as { spells: { id: number; name: string; cost: number; known?: boolean; learnable?: boolean }[] } | undefined;
+    const ev = isErr(lib) ? undefined : lib.events.find((e) => e.kind === "library") as unknown as { spells: { id: number; name: string; cost: number; known?: boolean; learnable?: boolean }[]; hone?: { can_hone?: boolean; cost?: { gold: number }; next?: { item: string } } } | undefined;
     if (ev) {
       const known = ev.spells.find((x) => x.known);
       const tradeIn = Math.floor((known?.cost ?? 0) / 2);
       const best = ev.spells.filter((x) => x.learnable && x.cost - tradeIn <= budget).sort((a, z) => z.id - a.id)[0];
       if (best) { picks.push({ kind: "spell", id: best.id, name: best.name, net: best.cost - tradeIn }); budget -= best.cost - tradeIn; }
+      // Nothing new to learn: their teacher takes what they know up a step, as Brannagh does a blade (paid from the bank).
+      else if (ev.hone?.can_hone && (ev.hone.cost?.gold ?? Infinity) <= budget) {
+        if (b.home !== "brightwater") await b.post("/travel", { x: 0, y: 0 });
+        const h = await b.post("/library/hone", { confirm: true });
+        if (!isErr(h) && kinds(h).includes("honed")) { b.log.push(`had their teacher work ${ev.hone.next?.item ?? "their spell"}`); budget -= ev.hone.cost!.gold; }
+        if (b.home !== "brightwater") await home(b);
+      }
     }
   }
   // The auction board first: a piece someone else is selling can beat the smith's price.
