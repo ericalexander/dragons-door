@@ -1361,7 +1361,7 @@ async function die(ctx: Ctx, kind: string, m: Monster) {
   if (kind === "dragon") await post(ctx, "dragon_death", ctx.p.name, null, {});
   else await post(ctx, "forest_death", ctx.p.name, null, { monster: m.name });
   ctx.events.push({ kind: "player_died", killer: m.name, gold_lost: lost, exp_lost: expLoss, item_lost: itemLost });
-  await logEvent(ctx, "death", { by: kind, monster: m.name, gold_lost: lost, exp_lost: expLoss, item_lost: Boolean(itemLost) });
+  await logEvent(ctx, "death", { by: kind, monster: m.name, gold_lost: lost, exp_lost: expLoss, item_lost: Boolean(itemLost), ...(itemLost ? { item: itemLost } : {}) });
 }
 
 // ---------- train / dragon ----------
