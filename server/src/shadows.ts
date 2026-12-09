@@ -26,7 +26,12 @@ export interface MischiefShadow {
   key: string; kind: "mischief"; who: string; town: string; every_days: number;
   deeds: Partial<Record<Deed, { lines: string[]; victim?: string }>>;
 }
-export type Shadow = KillerShadow | MischiefShadow;
+/** Someone who plays Knock with loaded dice (dice.ts). Only the lore knows who. */
+export interface CheatShadow { key: string; kind: "cheat"; who: string; every_days?: number }
+export type Shadow = KillerShadow | MischiefShadow | CheatShadow;
+
+/** Whether this townsperson plays with loaded dice. */
+export const cheats = (name: string) => shadows().some((s) => s.kind === "cheat" && s.who === name);
 
 /** What a day's trouble does to a town's prices: the healer's, and the shops'. */
 export const TROUBLE = { healer: 1.5, shop: 0.1 } as const;
@@ -42,7 +47,7 @@ const before = (day: string, n: number) => new Date(Date.parse(day) - n * 86_400
 
 /** Whether this is one of the shadow's days for a deed. The same answer every time it's asked. */
 export function deedDay(s: Shadow, day: string): boolean {
-  const every = Math.max(1, s.every_days);
+  const every = Math.max(1, s.every_days ?? 1);
   const hit = (d: string) => roll("deed", s.key, d) < 1 / every;
   if (!hit(day)) return false;
   // Never two close together: a day counts only if none of the few before it rolled a hit.
@@ -80,7 +85,7 @@ export async function runShadows(day: string, now: Date): Promise<string[]> {
       const trade = pickBy(s.trades, s.key, day, "trade");
       const line = fill(pickBy(done.length ? s.lines : s.first_lines, s.key, day, "line"), { name, trade });
       if (await claim(s, day, "found", { name, trade, line })) { await news(day, s, "found", line); out.push(line); }
-    } else {
+    } else if (s.kind === "mischief") {
       if (!deedDay(s, day)) continue;
       const kinds = (Object.keys(s.deeds) as Deed[]).filter((k) => s.deeds[k]?.lines.length);
       if (!kinds.length) continue;

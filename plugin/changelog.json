@@ -1,5 +1,10 @@
 [
   {
+    "version": "0.37.0",
+    "lore": "There's a table at the back of Brightwater's tavern where the regulars play Knock: two dice, as many throws as you dare, and a one means the Door has knocked and your pot is gone. Violet doesn't approve and takes a tenth of every win anyway. Some of the regulars are better at it than they ought to be.",
+    "plain": "New in Brightwater's tavern: (K)nock, a dice game against the townsfolk for gold, up to five games a day."
+  },
+  {
     "version": "0.36.0",
     "lore": "Brannagh never would put a spell on her anvil, and the casters have stopped asking. Mother Quill will deepen a spell now, Prior Hale will consecrate one, and Dunstan and Mags Pell will rework an instrument, for the same gold the forge charges and a few gems besides. Bring both.",
     "plain": "Mages, priests and bards: your teacher can now take your spell or instrument up from Common to Mythic, like the forge does for weapons. Look for (H)one at the library, chapel or instrument seller."

@@ -28,7 +28,8 @@ import { awayToday, goalLabel, type Mind } from "./minds.js";
 import { EVENTS_PER_DAY, EVENT_CHANCE, ROAD_EVENT_MAX, ROAD_EVENT_PER_STEP, eventById, eventsFor, rollOutcome, type Effect } from "./events.js";
 import { judge, pickRiddle, MAX_ANSWER_WORDS } from "./riddles.js";
 import { HOW, PRICE_CUT, pastChance, standingWith, type Standing } from "./standing.js";
-import { TROUBLE, recentTrouble, troubleToday } from "./shadows.js";
+import { TROUBLE, cheats, recentTrouble, troubleToday } from "./shadows.js";
+import { KNOCK, nerveTonight, outcomeOf, rollPair, stakeCap, theirTurn, winnings, type Throw } from "./dice.js";
 import { bondsOf, cold as coldBond, warm as warmBond } from "./bonds.js";
 import { loadLore, looksOf, lore, heardOf, personKey, PIECE_NAMES, PAST_CHANCE, JOURNAL_CHANCE, JOURNAL_EVERY_DAYS } from "./lore.js";
 import { QUESTS, questById, questByIndex, questIndex, stepOf, type QEffect, type QStep, type QuestDef } from "./quests.js";
@@ -982,6 +983,9 @@ export function newsLine(n: { kind: string; actor: string | null; target: string
     }
     case "goal": return String(n.detail.line);
     case "bond": return String(n.detail.line);
+    case "knock_big": return n.detail.outcome === "won" ? `${n.actor} cleaned ${n.target} out at the Knock table in Brightwater's tavern.` : `${n.target} cleaned ${n.actor} out at the Knock table in Brightwater's tavern.`;
+    case "knock_caught": return `${n.actor} caught ${n.target} playing Knock with loaded dice. ${n.target} is keeping away from the tavern.`;
+    case "knock_accused": return `${n.actor} called ${n.target} a cheat at the Knock table. ${n.target} is still telling people about it.`;
     case "trouble": return String(n.detail.line);
     case "respec": return String(n.detail.line);
     case "quest_news": return String(n.detail.line);
@@ -2573,6 +2577,185 @@ api.post("/workshop", async (c) => {
     ctx.events.push({ kind: "crafted", item: x.name, bonus: bonusText(x, attributeName(ctx.p.class)), fee: x.needs.fee, worn: wearNow, ...(wearNow ? {} : { in_bag: true, wearing: trinket(ctx.p.trinket_id).name }) });
     await logEvent(ctx, "craft", { item: x.name, fee: x.needs.fee });
     if (x.id >= 7) await post(ctx, "crafted", ctx.p.name, null, { item: x.name });
+  }));
+});
+
+// ---------- Knock, the dice at the back table (dice.ts) ----------
+
+interface KnockGame { id: string; opponent: string; stake: string; your_throws: Throw[]; your_pot: number; status: string; day: string }
+
+/** Who's in Brightwater's tavern this hour to play, by the same timetable the square uses. */
+async function atTheTables(ctx: Ctx): Promise<{ name: string; personality: Personality; means: number }[]> {
+  const now = new Date();
+  const folk = await ctx.c.query<{ name: string; personality: Personality; alive: boolean; mind: Mind; pos_x: number | null; pos_y: number | null; location: "inn" | "fields"; means: string }>(
+    `select p.name, b.personality, p.alive, b.mind, p.pos_x, p.pos_y, p.location, (p.gold + p.bank)::text as means
+     from bots b join players p on p.id = b.player_id
+     where coalesce(case when b.errand->>'until' >= $1 then b.errand->>'to' end, b.home) = 'brightwater' order by p.name`, [ctx.day]);
+  // Someone caught cheating keeps away from the tables for a week; anyone you wrongly called a cheat won't sit with you for two.
+  const shunned = new Set((await ctx.c.query<{ accused: string }>(
+    `select accused from knock_accusations where (was_right and day > $1::date - 7) or (not was_right and player_id = $2 and day > $1::date - 14)`, [ctx.day, ctx.p.id])).rows.map((r) => r.accused));
+  const out: { name: string; personality: Personality; means: number }[] = [];
+  for (const f of folk.rows) {
+    if (shunned.has(f.name) || !f.alive) continue;
+    const today = f.mind?.today?.day === ctx.day ? f.mind.today.sessions : undefined;
+    const w = whereabouts(f.personality, f.name, ctx.day, now, f.alive, {
+      sessions: today, away: awayToday(ctx.day, f.name, f.personality),
+      wild: f.pos_x === null ? null : tileAt(f.pos_x, f.pos_y!).name, sleeps: f.location,
+    });
+    if (w.where === "tavern") out.push({ name: f.name, personality: f.personality, means: Number(f.means) });
+  }
+  return out;
+}
+
+const knockRules = "Roll two dice as often as you dare and add them up. A one on either die is the Door knocking: your pot is gone. Then they roll the same way, to their own nerve. Higher pot takes the stake; level pots hand it back. The house keeps a tenth of a win.";
+
+async function openKnock(ctx: Ctx): Promise<KnockGame | null> {
+  const g = (await ctx.c.query<KnockGame>("select id, opponent, stake::text, your_throws, your_pot, status, day::text from knock_games where player_id = $1 and status = 'open'", [ctx.p.id])).rows[0];
+  if (!g) return null;
+  // A game left on the table from another day: the stake comes back and the game never happened.
+  if (g.day !== ctx.day) {
+    await ctx.c.query("update knock_games set status = 'void' where id = $1", [g.id]);
+    await savePlayer(ctx, { gold: ctx.p.gold + Number(g.stake) });
+    ctx.events.push({ kind: "knock_void", opponent: g.opponent, stake_returned: Number(g.stake) });
+    return null;
+  }
+  return g;
+}
+
+/** Move gold to or from a townsperson: from their purse first, then their bank. */
+async function townsfolkPay(ctx: Ctx, name: string, amount: number) {
+  if (amount >= 0) await ctx.c.query("update players set gold = gold + $2 where name = $1", [name, amount]);
+  else await ctx.c.query("update players set gold = gold - least(gold, $2), bank = bank - greatest(0, $2 - gold) where name = $1", [name, -amount]);
+}
+
+/** Their turn, the reckoning, and the gold. */
+async function finishKnock(ctx: Ctx, g: KnockGame, yourPot: number, yourThrows: Throw[]) {
+  const who = (await ctx.c.query<{ personality: Personality }>("select b.personality from bots b join players p on p.id = b.player_id where p.name = $1", [g.opponent])).rows[0];
+  const loaded = cheats(g.opponent);
+  const them = theirTurn(Math.random, nerveTonight(who?.personality, g.id), loaded);
+  const outcome = outcomeOf(yourPot, them.pot);
+  const stake = Number(g.stake);
+  const take = winnings(stake);
+  if (outcome === "won") { await savePlayer(ctx, { gold: ctx.p.gold + stake + take }); await townsfolkPay(ctx, g.opponent, -stake); }
+  else if (outcome === "lost") await townsfolkPay(ctx, g.opponent, stake);
+  else await savePlayer(ctx, { gold: ctx.p.gold + stake });
+  await ctx.c.query("update knock_games set your_throws = $2, your_pot = $3, their_throws = $4, their_pot = $5, outcome = $6, status = 'done' where id = $1",
+    [g.id, JSON.stringify(yourThrows), yourPot, JSON.stringify(them.throws), them.pot, outcome]);
+  ctx.events.push({
+    kind: "knock_result", opponent: g.opponent, your_pot: yourPot, their_throws: them.throws.map((t) => t.dice), their_pot: them.pot,
+    their_knock: them.pot === 0, outcome, stake,
+    ...(outcome === "won" ? { won: take, tavern_cut: stake - take } : outcome === "lost" ? { lost: stake } : { stake_returned: stake }),
+    gold: ctx.p.gold,
+  });
+  await logEvent(ctx, "knock", { opponent: g.opponent, stake, outcome, your_pot: yourPot, their_pot: them.pot });
+  // A big pot is talked about; how big isn't.
+  if (stake >= 100_000 && outcome !== "push") await post(ctx, "knock_big", ctx.p.name, g.opponent, { outcome });
+}
+
+/** The back table: who's there to play, what you can put down, and any game you're in the middle of. */
+api.get("/knock", async (c) => c.json(await withPlayer(c.req.header("authorization"), async (ctx) => {
+  requireAlive(ctx);
+  requireTown(ctx, "the tavern's back table", ["brightwater"]);
+  const open = await openKnock(ctx);
+  const played = Number((await ctx.c.query<{ n: string }>("select count(*)::text as n from knock_games where player_id = $1 and day = $2 and status <> 'void'", [ctx.p.id, ctx.day])).rows[0].n);
+  const folk = await atTheTables(ctx);
+  ctx.events.push({
+    kind: "knock_table", rules: knockRules,
+    at_the_table: folk.map((f) => ({ name: f.name, ...looksOf(f.name) })),
+    games_left: Math.max(0, KNOCK.perDay - played), stake_cap: stakeCap(ctx.p.level), min_stake: KNOCK.minStake, gold: ctx.p.gold,
+    ...(open ? { game_in_hand: { opponent: open.opponent, stake: Number(open.stake), your_pot: open.your_pot, throws: open.your_throws.map((t) => t.dice) } } : {}),
+  });
+})));
+
+api.post("/knock", async (c) => {
+  const body = z.object({
+    action: z.enum(["sit", "roll", "stop", "leave", "accuse"]),
+    stake: z.number().int().positive().optional(),
+    with: z.string().trim().min(1).max(40).optional(),
+  }).parse(await c.req.json());
+  return c.json(await withPlayer(c.req.header("authorization"), async (ctx) => {
+    requireAlive(ctx);
+    requireTown(ctx, "the tavern's back table", ["brightwater"]);
+    await requireNoEncounter(ctx);
+    const open = await openKnock(ctx);
+
+    if (body.action === "sit") {
+      if (open) { ctx.events.push({ kind: "knock_in_play", opponent: open.opponent, your_pot: open.your_pot }); return; }
+      const played = Number((await ctx.c.query<{ n: string }>("select count(*)::text as n from knock_games where player_id = $1 and day = $2 and status <> 'void'", [ctx.p.id, ctx.day])).rows[0].n);
+      if (played >= KNOCK.perDay) { ctx.events.push({ kind: "knock_done_for_today", per_day: KNOCK.perDay }); return; }
+      const folk = await atTheTables(ctx);
+      if (!folk.length) { ctx.events.push({ kind: "knock_empty", note: "nobody's at the back table this hour; the regulars come in of an evening" }); return; }
+      const them = body.with ? folk.find((f) => f.name.toLowerCase() === body.with!.toLowerCase()) : folk[Math.floor(Math.random() * folk.length)];
+      if (!them) { ctx.events.push({ kind: "knock_not_here", name: body.with, at_the_table: folk.map((f) => f.name) }); return; }
+      const cap = Math.min(stakeCap(ctx.p.level), them.means);
+      const stake = body.stake ?? Math.min(cap, Math.max(KNOCK.minStake, 10 * ctx.p.level));
+      if (stake < KNOCK.minStake) { ctx.events.push({ kind: "knock_refused", reason: `the least anyone plays for is ${KNOCK.minStake} gold` }); return; }
+      if (stake > cap) { ctx.events.push({ kind: "knock_refused", reason: cap < stakeCap(ctx.p.level) ? `${them.name} can't cover more than ${cap}` : `more than the table allows at your level`, most: cap }); return; }
+      if (ctx.p.gold < stake) { ctx.events.push({ kind: "knock_refused", reason: "you don't have that on you; the bank's across the square", gold: ctx.p.gold }); return; }
+      await savePlayer(ctx, { gold: ctx.p.gold - stake });
+      await ctx.c.query("insert into knock_games (player_id, day, opponent, stake) values ($1, $2, $3, $4)", [ctx.p.id, ctx.day, them.name, stake]);
+      ctx.events.push({ kind: "knock_sat", opponent: them.name, ...looksOf(them.name), stake, games_left: KNOCK.perDay - played - 1, gold: ctx.p.gold });
+      ctx.hint = "They've sat down and both stakes are on the table. The player rolls first: offer (R)oll; once they have a pot, (R)oll again or (S)top.";
+      return;
+    }
+
+    if (body.action === "accuse") {
+      const name = body.with ?? open?.opponent ?? (await ctx.c.query<{ opponent: string }>("select opponent from knock_games where player_id = $1 and day = $2 order by created_at desc limit 1", [ctx.p.id, ctx.day])).rows[0]?.opponent;
+      if (!name) { ctx.events.push({ kind: "knock_refused", reason: "accuse whom? you haven't played anyone today" }); return; }
+      const sat = await ctx.c.query("select 1 from knock_games where player_id = $1 and opponent = $2 and day > $3::date - 30 and status = 'done' limit 1", [ctx.p.id, name, ctx.day]);
+      if (!sat.rowCount) { ctx.events.push({ kind: "knock_refused", reason: `you haven't played ${name} lately` }); return; }
+      const already = await ctx.c.query("select 1 from knock_accusations where player_id = $1 and day = $2", [ctx.p.id, ctx.day]);
+      if (already.rowCount) { ctx.events.push({ kind: "knock_refused", reason: "one accusation a day is as much as the tavern will stand" }); return; }
+      const right = cheats(name);
+      await ctx.c.query("insert into knock_accusations (player_id, accused, day, was_right) values ($1, $2, $3, $4)", [ctx.p.id, name, ctx.day, right]);
+      if (open && open.opponent === name) { await ctx.c.query("update knock_games set status = 'void' where id = $1", [open.id]); await savePlayer(ctx, { gold: ctx.p.gold + Number(open.stake) }); }
+      if (right) {
+        // Caught: what they won off you at this table in the last month comes back.
+        const net = Number((await ctx.c.query<{ n: string }>(
+          `select coalesce(sum(case when outcome = 'lost' then stake else 0 end), 0)::text as n from knock_games
+           where player_id = $1 and opponent = $2 and status = 'done' and day > $3::date - 30`, [ctx.p.id, name, ctx.day])).rows[0].n);
+        const back = net;
+        if (back > 0) { await townsfolkPay(ctx, name, -back); await savePlayer(ctx, { gold: ctx.p.gold + back }); }
+        ctx.events.push({ kind: "knock_caught", cheat: name, how: "loaded dice", gold_back: back, gold: ctx.p.gold });
+        await post(ctx, "knock_caught", ctx.p.name, name, {});
+        await logEvent(ctx, "knock_accuse", { accused: name, right: true, back });
+      } else {
+        ctx.events.push({ kind: "knock_wrong", accused: name, note: `${name} plays straight, and won't sit down with you for a fortnight` });
+        await post(ctx, "knock_accused", ctx.p.name, name, {});
+        await logEvent(ctx, "knock_accuse", { accused: name, right: false });
+      }
+      return;
+    }
+
+    if (!open) { ctx.events.push({ kind: "knock_no_game", note: "sit down first (sit, with a stake)" }); return; }
+    const throws = open.your_throws;
+
+    if (body.action === "roll") {
+      const t = rollPair(Math.random);
+      const all = [...throws, t];
+      if (t.knocked) {
+        ctx.events.push({ kind: "knock_throw", dice: t.dice, knocked: true, pot: 0 });
+        await finishKnock(ctx, open, 0, all);
+        return;
+      }
+      const pot = open.your_pot + t.dice[0] + t.dice[1];
+      await ctx.c.query("update knock_games set your_throws = $2, your_pot = $3 where id = $1", [open.id, JSON.stringify(all), pot]);
+      ctx.events.push({ kind: "knock_throw", dice: t.dice, knocked: false, pot, throws: all.length });
+      return;
+    }
+
+    // Stop, or leave: either way you stand on what you have, and they roll. Leaving before a throw takes the stake back.
+    if (!throws.length) {
+      if (body.action === "leave") {
+        await ctx.c.query("update knock_games set status = 'void' where id = $1", [open.id]);
+        await savePlayer(ctx, { gold: ctx.p.gold + Number(open.stake) });
+        ctx.events.push({ kind: "knock_left", stake_returned: Number(open.stake) });
+        return;
+      }
+      ctx.events.push({ kind: "knock_refused", reason: "roll at least once before you stand" });
+      return;
+    }
+    await finishKnock(ctx, open, open.your_pot, throws);
   }));
 });
 

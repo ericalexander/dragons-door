@@ -483,6 +483,8 @@ export function legalActions(p: Player, t: Turns, inEncounter: boolean, dragonAl
   if (p.class === "bard" && !t.performed) a.push("perform");
   // Dunstan's instruments, in Brightwater's tavern: anyone can look; bards buy.
   a.push("instruments");
+  // Knock, the dice at the back table of Brightwater's tavern.
+  a.push("knock");
   const next = expForLevel(p.level + 1);
   if (p.specialized === false) a.unshift("specialize");
   if (needsSpec(p)) { /* trains again once they've chosen */ }

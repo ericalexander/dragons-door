@@ -861,6 +861,12 @@ server.tool(
   async ({ place }) => text(await call("GET", `/v1/library${place ? `?place=${place}` : ""}`))
 );
 server.tool(
+  "knock",
+  "Knock, the dice game at the back table of Brightwater's tavern, against whichever townsfolk are in. look: who's at the table, games left today, the most you can stake. sit: sit down with someone (with: their name, or anyone) for a stake from the gold you carry. roll: throw two dice; a one on either knocks your pot out and ends your turn. stop: stand on your pot, and they roll. leave: get up before your first throw. accuse: call someone you've played lately a cheat (with: their name; once a day; being wrong costs).",
+  { action: z.enum(["look", "sit", "roll", "stop", "leave", "accuse"]), stake: z.number().int().positive().optional(), with: z.string().optional() },
+  async ({ action, stake, with: who }) => text(action === "look" ? await call("GET", "/v1/knock") : await call("POST", "/v1/knock", { action, ...stake ? { stake } : {}, ...who ? { with: who } : {} }))
+);
+server.tool(
   "hone",
   "At a caster's own teacher, take the spell (or a bard's instrument) they use up one step: Common, Uncommon, Rare, Epic, Mythic, for the same gold and power as the forge gives a blade, with gems in place of ore. Without confirm it only quotes (hone_quote); call again with confirm: true only after the player says yes.",
   { confirm: z.boolean().optional() },
