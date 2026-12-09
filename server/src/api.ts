@@ -447,8 +447,9 @@ api.get("/library", async (c) => c.json(await withPlayer(c.req.header("authoriza
     // A visitor of another class can look and talk, not learn.
     ...(mine ? { known: weaponName(cls, ctx.p.weapon_id) } : { visitor: true, note: `only a ${cls} can learn here; ${v.name} will talk to anyone` }),
     mana: { per_day: mine ? manaMax(ctx.p) : manaMax({ class: cls, level: ctx.p.level }), cast: mr.cast, greater: mr.fireball, ...(mr.heal ? { heal: mr.heal } : {}) },
-    spells: GAME.weapons.map((w) => ({ id: w.id, name: weaponName(cls, w.id), special: specialName(cls, w.id), power: w.str, cost: w.cost, needs_level: Math.max(1, w.id),
-      ...(mine ? { known: w.id === ctx.p.weapon_id, learnable: w.id > ctx.p.weapon_id && ctx.p.level >= Math.max(1, w.id) } : {}) })),
+    spells: GAME.weapons.map((w) => ({ id: w.id, name: weaponName(cls, w.id), special: specialName(cls, w.id), power: w.str, cost: w.cost,
+      // No level asked, as with a blade or armor at the smith: the gold is the only bar.
+      ...(mine ? { known: w.id === ctx.p.weapon_id, learnable: w.id > ctx.p.weapon_id } : {}) })),
     ...(mine ? { charm_discount_pct: Math.round(discount * 100) } : {}),
     ...(mine && honeQuote(ctx) ? { hone: honeQuote(ctx) } : {}),
     ...(friend.cut ? { friend_discount_pct: Math.round(friend.cut * 100), teacher_feels: (friend as { feels?: string }).feels } : {}),
@@ -468,7 +469,6 @@ api.post("/library", async (c) => {
     const w = GAME.weapons.find((x) => x.id === body.id);
     if (!w || w.id === 0) throw new GameError("no_such_item", "no such spell");
     if (w.id <= ctx.p.weapon_id) { ctx.events.push({ kind: "already_known", spell: weaponName(ctx.p.class, ctx.p.weapon_id) }); return; }
-    if (ctx.p.level < w.id) { ctx.events.push({ kind: "too_soon", spell: weaponName(ctx.p.class, w.id), needs_level: w.id }); return; }
     const tradeIn = Math.floor(weapon(ctx.p.weapon_id).cost / 2);
     const friend = await friendCut(ctx, vendorIn(ctx.p.class, vendorTown).name);
     const discount = Math.min(0.4, charmDiscount(charmOf(ctx.p)) + friend.cut);
