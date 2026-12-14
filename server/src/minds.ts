@@ -129,6 +129,9 @@ export function fraction(g: Goal, f: Facts, mind: Mind): number {
 
 export const finished = (g: Goal, f: Facts, mind: Mind) => fraction(g, f, mind) >= 1;
 
+/** The highest level there is. */
+export const TOP_LEVEL = Math.max(...GAME.levels.map((l) => l.level));
+
 export function pickGoal(f: Facts, mind: Mind, day: string, r: () => number): Goal {
   // Something new for a change: not the kind of either of the last two goals (saving and getting rich count as one kind).
   const family = (k: GoalKind) => (k === "rich" ? "save" : k)
@@ -136,6 +139,8 @@ export function pickGoal(f: Facts, mind: Mind, day: string, r: () => number): Go
   const fresh = LEANS[f.personality].filter(([k]) => !recent.has(family(k)))
   const pool = fresh.length ? fresh : LEANS[f.personality].filter(([k]) => k !== mind.done?.[0]?.kind)
   const options = (pool.length ? pool : LEANS[f.personality]).filter(([k]) => {
+    // Nobody aims past the top level: there's nothing above it.
+    if (k === "level" && f.level >= TOP_LEVEL) return false;
     if (k === "wed" && f.married) return false;
     if (k === "outrank" && !f.top_rival) return false;
     if (k === "cave" && f.found_cave) return false;
@@ -145,7 +150,7 @@ export function pickGoal(f: Facts, mind: Mind, day: string, r: () => number): Go
   });
   const total = options.reduce((n, [, w]) => n + w, 0);
   let x = r() * total;
-  let kind: GoalKind = options[0]?.[0] ?? "level";
+  let kind: GoalKind = options[0]?.[0] ?? "explore";
   for (const [k, w] of options) { if (x < w) { kind = k; break; } x -= w; }
   const g = (target: number, extra: Partial<Goal> = {}): Goal => {
     const goal: Goal = { kind, target, since: day, start: 0, ...extra };
@@ -160,7 +165,7 @@ export function pickGoal(f: Facts, mind: Mind, day: string, r: () => number): Go
       const slot = f.weapon_id <= f.armor_id ? "weapon" : "armor";
       return g((slot === "weapon" ? f.weapon_id : f.armor_id) + 1, { slot });
     }
-    case "level": return g(f.level + 2);
+    case "level": return g(Math.min(f.level + 2, TOP_LEVEL));
     case "explore": return g(f.explored + 8 + Math.floor(r() * 6));
     case "far": return g(Math.max(f.farthest + 2, 3));
     case "cave": return g(1);

@@ -35,7 +35,7 @@ import { DIRS, TOWN_TILES, tileAt, type Dir, type TownId } from "./world.js";
 import { SUITORS, available, townOfSuitor } from "./romance.js";
 import { loadLore, lore } from "./lore.js";
 import { MAX_DEPTH, PICKAXE_COST, SWINGS_PER_DAY, TRINKETS, canMake, caveLevel, trinket, type Trinket } from "./caves.js";
-import { awayToday, choose, doneLine, doneLines, finished, newsworthy, shapeOf, fraction, goalLabel, goalTalk, pickGoal, type Activity, type Facts, type Mind } from "./minds.js";
+import { awayToday, choose, doneLine, doneLines, finished, newsworthy, shapeOf, fraction, goalLabel, goalTalk, pickGoal, TOP_LEVEL, type Activity, type Facts, type Mind } from "./minds.js";
 
 export const bots = new Hono();
 
@@ -1038,6 +1038,9 @@ async function reviewGoal(b: Bot, row: Row, mind: Mind, f: Facts, day: string, i
     if (g.kind !== "wed" && g.kind !== "level" && newsworthy(row.personality, g)) await postNews("goal", row.name, { goal: g.kind, line }, day);
     mind.done = [{ kind: g.kind, line, day }, ...(mind.done ?? [])].slice(0, 5);
     b.log.push(`goal done: ${g.kind}`);
+    delete mind.goal;
+  } else if (g && g.kind === "level" && g.target > TOP_LEVEL) {
+    // Set before there was a cap on it: there's no level that high, so they settle on something else.
     delete mind.goal;
   } else if (g && (Date.parse(day) - Date.parse(g.since)) / 86_400_000 > 21) {
     b.log.push(`gave up on ${g.kind}`);
