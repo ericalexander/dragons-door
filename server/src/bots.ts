@@ -53,7 +53,7 @@ function authorized(header: string | undefined): boolean {
 
 // ---------- calling the game as a bot ----------
 
-class Bot {
+export class Bot {
   log: string[] = [];
   /** Saving ore for jewelry: don't sell it. */
   keepOre = false;
@@ -828,8 +828,8 @@ interface Row { player_id: string; name: string; personality: Personality; api_k
 
 type Gathered = Facts & { pos: [number, number] | null; location: string; class: string; pickaxe: boolean; gems: number; ore: Record<number, number>; cave: { name: string; x: number; y: number } | null };
 async function gatherFacts(row: Row, mind: Mind): Promise<Gathered> {
-  const p = (await pool.query<{ level: number; gold: string; bank: string; weapon_id: number; armor_id: number; married: boolean; pos_x: number | null; pos_y: number | null; location: string; class: string; trinket_id: number; pickaxe: boolean; gems: number }>(
-    "select level, gold::text, bank::text, weapon_id, armor_id, spouse_id is not null as married, pos_x, pos_y, location, class, trinket_id, pickaxe, gems from players where id = $1", [row.player_id])).rows[0];
+  const p = (await pool.query<{ level: number; gold: string; bank: string; weapon_id: number; armor_id: number; married: boolean; pos_x: number | null; pos_y: number | null; location: string; class: string; trinket_id: number; pickaxe: boolean; gems: number; dragon_kills: number }>(
+    "select level, gold::text, bank::text, weapon_id, armor_id, spouse_id is not null as married, pos_x, pos_y, location, class, trinket_id, pickaxe, gems, dragon_kills from players where id = $1", [row.player_id])).rows[0];
   const ex = (await pool.query<{ n: string; far: number }>(
     "select count(*)::text as n, coalesce(max(greatest(abs(x), abs(y))), 0) as far from explored where player_id = $1", [row.player_id])).rows[0];
   const cave = (await pool.query<{ name: string; x: number; y: number }>(
@@ -845,7 +845,7 @@ async function gatherFacts(row: Row, mind: Mind): Promise<Gathered> {
     trinket_id: p.trinket_id, pickaxe: p.pickaxe, gems: p.gems, ore, cave: cave ?? null,
     name: row.name, personality: row.personality, level: p.level, gold: Number(p.gold), bank: Number(p.bank),
     weapon_id: p.weapon_id, armor_id: p.armor_id, married: p.married, explored: Number(ex.n), farthest: Number(ex.far),
-    found_cave: cave?.name ?? null, top_rival: rival ?? null, rival_level: rivalLevel,
+    found_cave: cave?.name ?? null, top_rival: rival ?? null, rival_level: rivalLevel, dragon_kills: p.dragon_kills ?? 0,
     pos: p.pos_x === null ? null : [p.pos_x, p.pos_y!], location: p.location, class: p.class,
   };
 }
@@ -1035,7 +1035,7 @@ async function reviewGoal(b: Bot, row: Row, mind: Mind, f: Facts, day: string, i
   const g = mind.goal;
   if (g && finished(g, f, mind)) {
     const line = await goalHeadline(row, g, f, day);
-    if (g.kind !== "wed" && g.kind !== "level" && newsworthy(row.personality, g)) await postNews("goal", row.name, { goal: g.kind, line }, day);
+    if (g.kind !== "wed" && g.kind !== "level" && g.kind !== "dragon" && newsworthy(row.personality, g)) await postNews("goal", row.name, { goal: g.kind, line }, day);
     mind.done = [{ kind: g.kind, line, day }, ...(mind.done ?? [])].slice(0, 5);
     b.log.push(`goal done: ${g.kind}`);
     delete mind.goal;
@@ -1138,6 +1138,40 @@ async function craftJewelry(b: Bot, row: Row, f: Gathered) {
   b.log.push(`had Odile make a ${x.name}`);
 }
 
+/** About two evenings in five, once they've made up their mind. The same answer for a name and a day. */
+const dragonNight = (name: string, day: string) => createHash("sha256").update(`dragon|${name}|${day}`).digest().readUInt32BE(0) / 2 ** 32 < 0.4;
+
+/**
+ * Up to the Door: heal to full first, then the dragon, by the same endpoints and odds as any player. Specials and
+ * spells as long as they last, a priest's prayer and a draught when it's going badly, and no running.
+ */
+export async function dragonAttempt(b: Bot, row: Row) {
+  await home(b);
+  const before = await b.get("/status");
+  if (isErr(before)) return;
+  if (before.state.hp < before.state.max_hp) await b.post("/healer", { hp: "all" });
+  let r = await b.post("/dragon");
+  if (isErr(r) || !kinds(r).includes("encounter")) return;
+  b.log.push("went up to the Door to face the dragon");
+  for (let i = 0; i < 100 && r.state.in_encounter; i++) {
+    const s = r.state;
+    const carried = (s as { potions?: { id: number; count: number }[] }).potions ?? [];
+    if (r.actions.includes("drink") && s.hp / s.max_hp < 0.35 && carried.some((p) => p.id === 0)) {
+      const d = await b.post("/drink", { potion: 0 });
+      if (!isErr(d)) { r = d; continue; }
+    }
+    let action: "attack" | "special" | "heal" = "attack";
+    if (r.actions.includes("fight heal") && s.hp / s.max_hp < 0.4 && (s.mana ?? 0) >= 3) action = "heal";
+    else if (s.mana_max !== undefined ? (s.mana ?? 0) >= 4 : s.specials > 0) action = "special";
+    const n = await b.post("/fight", { action });
+    if (isErr(n)) break;
+    r = n;
+    const k = kinds(r);
+    if (k.includes("dragon_slain")) { b.log.push("KILLED THE DRAGON"); return; }
+    if (k.includes("player_died")) { b.log.push("killed by the dragon"); return; }
+  }
+}
+
 async function playSession(b: Bot, row: Row, mind: Mind, i: number, day: string) {
   const plan = PLAN[row.personality];
   const slot = plan[i];
@@ -1176,6 +1210,13 @@ async function playSession(b: Bot, row: Row, mind: Mind, i: number, day: string)
   b.keepOre = mind.goal?.kind === "jewel" || (b.native ?? b.home) === "ironhold";
   mind.today!.sessions[String(i)] = acts;
   b.log.push(`chose ${acts.join(" + ")}`);
+
+  // The dragon, for those who've set their heart on it: the last outing of the day, not every day.
+  if (last && !lazy && mind.goal?.kind === "dragon" && s.level >= TOP_LEVEL && s.dragon_alive && s.forest_fights > 0 && dragonNight(row.name, day)) {
+    await dragonAttempt(b, row);
+    const after = await b.get("/status");
+    if (isErr(after) || !after.state.alive) return;
+  }
 
   // Fights for this session; the last one uses whatever's left.
   const share = last ? s.forest_fights : Math.max(1, Math.min(s.forest_fights, (FIGHTS[row.personality][i] ?? 3) + Math.floor(Math.random() * 3) - 1));

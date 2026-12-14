@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import type { Personality, Doing } from "./schedule.js";
 import { GAME } from "./game.js";
 
-export type GoalKind = "save" | "gear" | "level" | "explore" | "far" | "cave" | "wed" | "shrine" | "rich" | "outrank" | "jewel";
+export type GoalKind = "save" | "gear" | "level" | "explore" | "far" | "cave" | "wed" | "shrine" | "rich" | "outrank" | "jewel" | "dragon";
 export type Activity = "hunt" | "explore" | "tavern" | "shop" | "bank" | "flirt" | "bard" | "donate" | "raid" | "rest" | "mine" | "craft";
 
 /** Jewelry tier: 0 none, 1 copper, 2 silver, 3 gold (by recipe id, see caves.ts). */
@@ -68,6 +68,8 @@ export interface Facts {
   /** The highest-ranked other townsperson, for outranking. */
   top_rival: { name: string; level: number } | null;
   rival_level: number | null;
+  /** Times they've killed the dragon. */
+  dragon_kills: number;
 }
 
 // ---------- choosing and tracking a goal ----------
@@ -112,6 +114,7 @@ export function progress(g: Goal, f: Facts, mind: Mind): number {
     case "shrine": return mind.given ?? 0;
     case "outrank": return f.rival_level !== null && f.level > f.rival_level ? 1 : 0;
     case "jewel": return jewelTier(f.trinket_id);
+    case "dragon": return f.dragon_kills;
   }
 }
 
@@ -121,13 +124,16 @@ export function fraction(g: Goal, f: Facts, mind: Mind): number {
     if (progress(g, f, mind) >= g.target) return 1;
     return Math.min(0.99, (f.gold + f.bank) / gearCost(g.slot!, g.target));
   }
-  if (["cave", "wed", "outrank", "jewel"].includes(g.kind)) return progress(g, f, mind) >= g.target ? 1 : 0;
+  if (["cave", "wed", "outrank", "jewel", "dragon"].includes(g.kind)) return progress(g, f, mind) >= g.target ? 1 : 0;
   const p = progress(g, f, mind);
   if (p >= g.target) return 1;
   return Math.max(0, Math.min(0.99, (p - g.start) / Math.max(1, g.target - g.start)));
 }
 
 export const finished = (g: Goal, f: Facts, mind: Mind) => fraction(g, f, mind) >= 1;
+
+/** How keen each temperament is on the dragon, once they're at the top level. Unlisted: 4. */
+const DRAGON_LEAN: Partial<Record<Personality, number>> = { braggart: 7, reckless: 7, veteran: 6, raider: 5, drunk: 5, banker: 2, pious: 2, gossip: 2, clerk: 2 };
 
 /** The highest level there is. */
 export const TOP_LEVEL = Math.max(...GAME.levels.map((l) => l.level));
@@ -138,7 +144,10 @@ export function pickGoal(f: Facts, mind: Mind, day: string, r: () => number): Go
   const recent = new Set((mind.done ?? []).slice(0, 2).map((d) => family(d.kind)))
   const fresh = LEANS[f.personality].filter(([k]) => !recent.has(family(k)))
   const pool = fresh.length ? fresh : LEANS[f.personality].filter(([k]) => k !== mind.done?.[0]?.kind)
-  const options = (pool.length ? pool : LEANS[f.personality]).filter(([k]) => {
+  // At the top level, the dragon: some are keen, some have to be talked into it.
+  const leans = (pool.length ? pool : LEANS[f.personality]);
+  const withDragon: [GoalKind, number][] = f.level >= TOP_LEVEL ? [...leans, ["dragon", DRAGON_LEAN[f.personality] ?? 4]] : leans;
+  const options = withDragon.filter(([k]) => {
     // Nobody aims past the top level: there's nothing above it.
     if (k === "level" && f.level >= TOP_LEVEL) return false;
     if (k === "wed" && f.married) return false;
@@ -173,6 +182,7 @@ export function pickGoal(f: Facts, mind: Mind, day: string, r: () => number): Go
     case "shrine": return g(round100((mind.given ?? 0) + 300 * f.level + 300));
     case "outrank": return g(1, { rival: f.top_rival!.name });
     case "jewel": return g(jewelTier(f.trinket_id) + 1);
+    case "dragon": return g(f.dragon_kills + 1);
   }
 }
 
@@ -210,6 +220,11 @@ export function goalLabel(name: string, p: Personality, g: Goal): string {
       return `hoping to marry`;
     case "shrine": return `raising ${n} gold to mend the old shrine on the hill`;
     case "jewel": return p === "seer" ? `wants a piece of ${METAL[g.target]} jewelry from Odile, and swears it will sharpen the sight` : p === "braggart" ? `has commissioned ${METAL[g.target]} jewelry from Odile, once he digs up the ore` : `saving ore for a piece of ${METAL[g.target]} jewelry from Odile`;
+    case "dragon":
+      if (p === "braggart") return `means to slay the dragon, and has ordered the statue already`;
+      if (p === "drunk") return `going to kill the dragon, ${he} says, right after this one`;
+      if (p === "banker" || p === "pious") return `steeling ${pro(name)[1] === "her" ? "herself" : "himself"} to climb to the Door and face the dragon`;
+      return `means to go up to the Door and kill the dragon`;
     case "outrank": return p === "reckless" ? `wants to outrank ${g.rival}, and won't shut up about it` : `can't abide that ${g.rival} outranks ${his === "her" ? "her" : "him"}`;
   }
 }
@@ -234,6 +249,7 @@ export function doneLine(name: string, p: Personality, g: Goal, f: Facts): strin
     case "shrine": return `${name} raised ${n} gold, and the old shrine on the hill has a new roof.`;
     case "outrank": return `${name} now outranks ${g.rival}, and ${g.rival} has heard about it.`;
     case "jewel": return `${name} is wearing new ${METAL[g.target]} jewelry from Odile and catching the light on purpose.`;
+    case "dragon": return `${name} went up to the Door and killed the dragon, and is starting over at level 1 with a story nobody will ever stop hearing.`;
   }
 }
 
@@ -317,6 +333,12 @@ export function goalTalk(name: string, p: Personality, g: Goal, stage: 0 | 1 | 2
       [`Got some of the ore. My back hates me. Odile will love it.`, `Halfway there. Do you know how heavy ore is? I do now.`],
       [`One more trip underground and Odile can start work.`, `Nearly enough ore. Odile has already cleared a space on her bench.`],
     ],
+    dragon: [
+      [p === "braggart" ? `I am going to kill the dragon. I have written a song about it in advance, to save time.` : `I'm going up to the Door. Someone has to see to that dragon.`,
+       `Level twelve and nothing left to prove to the forest. That leaves the dragon.`],
+      [`I've been up to look at the Door. It looked back. I'm going anyway.`, `Sharpened everything I own twice. Nearly ready.`],
+      [`Tonight, maybe. If my nerve holds.`, `If I don't come back, someone feed the cat. I don't have a cat. Feed one anyway.`],
+    ],
     outrank: [
       [p === "reckless" ? `I'm going to outrank ${g.rival}. Write it down.` : `It is unacceptable that ${g.rival} stands above me. It will be corrected.`, `${g.rival} had better enjoy the view from up there while it lasts.`],
       [`Catching up on ${g.rival}. They know it, too.`, `${g.rival} looked worried today. Good.`],
@@ -393,6 +415,7 @@ export function weigh(p: Personality, mind: Mind, s: Situation): Partial<Record<
     case "shrine": add("hunt", 1); if (s.gold >= 50) add("donate", 3); break;
     case "outrank": add("hunt", 2); add("explore", 1); break;
     case "jewel": if (s.can_mine) add("mine", 4); else add("explore", 2); break;
+    case "dragon": add("hunt", 1.5); add("shop", 1); break;
   }
   if (s.can_mine) add("mine", 0.4 + (mind.goal?.kind === "save" || mind.goal?.kind === "rich" ? 0.6 : 0));
   else w.mine = 0;
